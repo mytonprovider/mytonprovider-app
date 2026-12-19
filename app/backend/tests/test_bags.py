@@ -120,8 +120,8 @@ def test_budget_says_when_a_fetch_is_over() -> None:
     inside = int(download_budget(SIZE, SPAN).total_seconds()) - 60
     assert state(slot(hired_ago=inside), peers=MIN_PEERS) == SlotState.DOWNLOADING
     assert state(slot(hired_ago=SPAN + 1), peers=1) == SlotState.NOT_CONFIRMED
-    # a span far longer than the budget no longer keeps a fetch alive: thirty kilobytes
-    # offered a 1536-day span used to read as downloading for a year
+    # a span far longer than the budget does not keep a fetch alive: thirty kilobytes
+    # offered a 1536-day span would otherwise read as downloading for a year
     huge_span = slot(span=132_710_400, hired_ago=int(UNAVAILABLE_AGE.total_seconds()) + 3600, rate=1_200_000)
     assert state(huge_span, bag(size=30_000)) == SlotState.NOT_CONFIRMED
 
