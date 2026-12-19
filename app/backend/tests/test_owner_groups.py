@@ -3,7 +3,7 @@ from typing import Any
 
 from app.admin.dashboards.owner import RING_LENGTH, SHARES, _common, _groups, _shares
 
-OWNER = "UQANnr96uGtGRnStzqcsEyZcUZTkVPt0HdlaTQLlQ7LhwWmk"
+OWNER = "UQ" + "A" * 46
 COUNTRIES = {"US": "United States", "JP": "Japan"}
 
 

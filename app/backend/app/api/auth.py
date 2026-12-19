@@ -1,8 +1,13 @@
 import asyncio
 import base64
+import gzip
 import hashlib
+import http.client
+import json
 import logging
 import time
+import urllib.request
+import zlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -40,9 +45,23 @@ SUBSCRIBE_MAX_ATTEMPTS = 5
 SUBSCRIBE_ATTEMPT_WINDOW = 15 * 60
 
 logger = logging.getLogger(__name__)
-# Telegram's JWKS edge has answered gzip to a request that named no encoding, and urllib does not
-# inflate, so the client asks for plain bytes outright (prod, 2026-10-05: 500 on the admin callback).
-jwks_client = jwt.PyJWKClient(OIDC_JWKS_URL, headers={"Accept-Encoding": "identity"})
+
+
+class JwksClient(jwt.PyJWKClient):
+    # Telegram gzips its JWKS answer even when asked for identity, and urllib leaves Content-Encoding to the caller.
+    def fetch_data(self) -> Any:
+        request = urllib.request.Request(self.uri, headers=self.headers)
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                body = response.read()
+                if response.headers.get("Content-Encoding") == "gzip":
+                    body = gzip.decompress(body)
+        except (OSError, EOFError, zlib.error, http.client.HTTPException) as error:
+            raise jwt.PyJWKClientConnectionError(f"jwks fetch failed: {error}") from error
+        return json.loads(body)
+
+
+jwks_client = JwksClient(OIDC_JWKS_URL, headers={"Accept-Encoding": "gzip"}, timeout=15)
 # The salt keeps this signature apart from the admin's OIDC-state cookie on the same secret.
 session_signer = TimestampSigner(config.JWT_SECRET, salt=SESSION_SALT, digest_method=hashlib.sha256)
 

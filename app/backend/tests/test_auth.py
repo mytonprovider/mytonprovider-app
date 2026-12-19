@@ -1,10 +1,14 @@
+import gzip
 import hashlib
 import hmac
+import io
 import json
+import urllib.request
 from collections.abc import Callable
 from datetime import timedelta
 from urllib.parse import urlencode
 
+import jwt
 import pytest
 from fastapi import HTTPException, Request
 
@@ -25,6 +29,8 @@ from app.api.v1.profile import NAME_MAX, PUBKEY_RE, _clean_name, _clean_names
 from app.utils import utcnow
 
 KEY = "a" * 64
+JWKS = {"keys": [{"kid": "k1"}]}
+ZIPPED_JWKS = gzip.compress(json.dumps(JWKS).encode())
 
 
 def rejects(call: Callable[[], object], status: int = 401) -> None:
@@ -40,7 +46,7 @@ def authorized(header: str) -> Request:
 def signed_init_data(age: timedelta) -> str:
     fields = {
         "auth_date": str(int((utcnow() - age).timestamp())),
-        "user": json.dumps({"id": 42, "first_name": "Ness"}),
+        "user": json.dumps({"id": 42, "first_name": "Alice"}),
     }
     check = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
     secret = hmac.new(b"WebAppData", config.BOT_TOKEN.encode(), hashlib.sha256).digest()
@@ -95,6 +101,38 @@ def test_telegram_sends_the_id_both_ways() -> None:
     rejects(lambda: claims_user_id({"id": 2**52}))
 
 
+class Answer(io.BytesIO):
+    def __init__(self, body: bytes, encoding: str | None) -> None:
+        super().__init__(body)
+        self.headers = {"Content-Encoding": encoding} if encoding else {}
+
+
+@pytest.mark.parametrize(
+    ("body", "encoding"), [(json.dumps(JWKS).encode(), None), (ZIPPED_JWKS, "gzip")], ids=["plain", "gzip"]
+)
+def test_the_key_set_reads_the_same_gzipped_or_plain(
+    body: bytes, encoding: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Telegram gzips its JWKS answer even when asked not to, and says so in the header
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_args, **_kwargs: Answer(body, encoding))
+
+    assert auth.JwksClient(auth.OIDC_JWKS_URL).fetch_data() == JWKS
+
+
+@pytest.mark.parametrize(
+    "body",
+    [ZIPPED_JWKS[:-8], b"\x1f\x8b" + b"x" * 20, ZIPPED_JWKS[:10] + b"x" * 20],
+    ids=["cut", "garbled", "broken"],
+)
+def test_a_broken_key_set_answer_turns_the_login_away(body: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    # a 401 like any bad token, not a 500 out of zlib
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_args, **_kwargs: Answer(body, "gzip"))
+    monkeypatch.setattr(auth, "jwks_client", auth.JwksClient(auth.OIDC_JWKS_URL))
+    token = jwt.encode({"id": 42}, KEY, algorithm="HS256", headers={"kid": "k1"})
+
+    rejects(lambda: auth.verify_id_token(token))
+
+
 def test_telemetry_hash_stays_reproducible() -> None:
     assert hash_telemetry_pass("secret") == hash_telemetry_pass("secret")
     assert hash_telemetry_pass("secret") != hash_telemetry_pass("Secret")
@@ -103,7 +141,7 @@ def test_telemetry_hash_stays_reproducible() -> None:
 
 
 def test_name_is_cleaned_before_it_is_stored() -> None:
-    assert _clean_name("  Ness   node  ") == "Ness node"
+    assert _clean_name("  Alice   node  ") == "Alice node"
     assert len(_clean_name("n" * 100)) == NAME_MAX
 
 
